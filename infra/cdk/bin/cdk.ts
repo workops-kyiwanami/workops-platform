@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { App, Environment, Tags } from 'aws-cdk-lib';
-import { DependencyStack } from '../lib/dependencies/dependency-stack';
 import { readRequiredEnv, setStage } from '../lib/shared/environment';
 import { PipelineStack } from '../lib/pipeline/pipeline-stack';
 
@@ -9,7 +8,7 @@ const stage = readRequiredEnv('WORKOPS_SOURCE_BRANCH');
 setStage(app, stage);
 const githubRepository = readRequiredEnv('GITHUB_REPOSITORY');
 const notificationEmail = readRequiredEnv('WORKOPS_OPS_NOTIFICATION_EMAIL');
-const imageTag = readRequiredEnv('WORKOPS_IMAGE_TAG');
+const codeConnectionArn = readRequiredEnv('WORKOPS_CODECONNECTION_ARN');
 const env: Environment = {
   account: process.env.CDK_DEFAULT_ACCOUNT,
   region: process.env.CDK_DEFAULT_REGION,
@@ -20,16 +19,10 @@ Tags.of(app).add('Project', 'WorkOps');
 Tags.of(app).add('Environment', stage);
 Tags.of(app).add('ManagedBy', 'CDK');
 
-const dependencyStack = new DependencyStack(app, 'DependencyStack', {
+new PipelineStack(app, 'PipelineStack', {
   env,
-  notificationEmail,
-});
-
-const pipelineStack = new PipelineStack(app, 'PipelineStack', {
-  env,
+  codeConnectionArn,
   githubRepository,
   notificationEmail,
   stage,
-  webImageTag: imageTag,
 });
-pipelineStack.addDependency(dependencyStack);

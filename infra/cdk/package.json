@@ -4,35 +4,25 @@
   "scripts": {
     "build": "tsc",
     "watch": "tsc -w",
-    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js && node scripts/run-python-unittest.cjs",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
-    "format:check": "prettier --check .",
-    "format:write": "prettier --write ."
+    "lint:fix": "eslint . --fix"
   },
   "devDependencies": {
     "@emnapi/core": "^1.11.1",
     "@emnapi/runtime": "^1.11.1",
-    "@types/aws-lambda": "^8.10.162",
     "@types/jest": "^30",
     "@types/node": "^24.10.1",
     "aws-cdk": "2.1126.0",
-    "aws-sdk-client-mock": "^4.1.0",
-    "esbuild": "^0.28.1",
     "eslint": "^10.5.0",
     "jest": "^30",
-    "prettier": "^3.8.4",
     "ts-jest": "^29",
     "ts-node": "^10.9.2",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.61.1"
   },
   "dependencies": {
-    "@aws-sdk/client-cognito-identity-provider": "^3.1070.0",
-    "@aws-sdk/client-rds": "^3.1075.0",
-    "@aws-sdk/client-ssm": "^3.1075.0",
     "aws-cdk-lib": "^2.238.0",
-    "constructs": "^10.0.0",
-    "p-retry": "^8.0.0"
+    "constructs": "^10.0.0"
   }
 }

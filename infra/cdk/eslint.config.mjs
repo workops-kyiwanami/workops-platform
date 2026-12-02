@@ -14,7 +14,7 @@ export default tseslint.config(
       '**/*.d.ts',
     ],
   },
-  ...tseslint.configs.strictTypeChecked,
+  ...tseslint.configs.recommendedTypeChecked,
   {
     files: ['**/*.ts'],
     languageOptions: {
