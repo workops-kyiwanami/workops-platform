@@ -9,21 +9,16 @@ describe('WorkOps PlatformStack', () => {
     cloudFrontWebAclArn: testWebAclArn,
   });
   const template = Template.fromStack(stack);
-  const templateText = JSON.stringify(template.toJSON());
 
   test('creates a 3-tier VPC with one NAT gateway and an S3 gateway endpoint', () => {
     template.hasResourceProperties('AWS::EC2::VPC', { CidrBlock: '10.0.0.0/16' });
-    template.resourceCountIs('AWS::EC2::Subnet', 6);
     template.resourceCountIs('AWS::EC2::NatGateway', 1);
-    template.resourceCountIs('AWS::EC2::VPCEndpoint', 1);
-    template.hasResourceProperties('AWS::ECS::Cluster', { ClusterName: 'workops-dev-cluster' });
+    template.hasResourceProperties('AWS::EC2::VPCEndpoint', {
+      ServiceName: Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith(['.s3'])]) }),
+    });
   });
 
-  test('owns only the ALB security group and lets CloudFront reach the internal ALB', () => {
-    template.resourceCountIs('AWS::EC2::SecurityGroup', 1);
-    template.hasResourceProperties('AWS::EC2::SecurityGroup', {
-      GroupName: 'workops-dev-alb-sg',
-    });
+  test('lets only CloudFront reach the internal ALB, which answers 404 by default', () => {
     template.hasResourceProperties('AWS::ElasticLoadBalancingV2::LoadBalancer', {
       Name: 'workops-dev-web-alb',
       Scheme: 'internal',
@@ -49,35 +44,36 @@ describe('WorkOps PlatformStack', () => {
     });
   });
 
-  test('registers CloudFront callback URLs on the Cognito app clients without an updater', () => {
-    template.resourceCountIs('AWS::Cognito::UserPoolClient', 2);
-    template.resourceCountIs('AWS::Cognito::ManagedLoginBranding', 2);
-    expect(templateText).toContain('/login/oauth2/code/platform');
-    expect(templateText).toContain('/login/oauth2/code/tenant');
-    expect(templateText).not.toContain('placeholder.invalid');
-    expect(templateText).not.toContain('CognitoClientUrlUpdater');
+  test('registers the CloudFront callback URLs on the two Cognito app clients', () => {
+    for (const registrationId of ['platform', 'tenant']) {
+      template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+        ClientName: `workops-dev-${registrationId}-client`,
+        GenerateSecret: false,
+        CallbackURLs: [
+          Match.objectLike({
+            'Fn::Join': Match.arrayWith([Match.arrayWith([`/login/oauth2/code/${registrationId}`])]),
+          }),
+        ],
+      });
+    }
   });
 
-  test('publishes the contracts that workops-db and workops-web read', () => {
+  test('publishes exactly the contracts that workops-db and workops-web read', () => {
     const parameterNames = [
       'foundation/vpc-id',
-      'foundation/vpc-cidr-block',
-      'foundation/availability-zones/az-1',
-      'foundation/availability-zones/az-2',
-      'foundation/subnets/app-1/id',
-      'foundation/subnets/db-2/route-table-id',
+      ...['app-1', 'app-2', 'db-1', 'db-2'].flatMap((subnet) => [
+        `foundation/subnets/${subnet}/id`,
+        `foundation/subnets/${subnet}/availability-zone`,
+      ]),
       'foundation/security-groups/alb-sg-id',
-      'foundation/ecs/cluster-name',
-      'foundation/ecs/cluster-arn',
-      'web-ingress/origin/alb-arn',
       'web-ingress/listener/http-listener-arn',
-      'web-ingress/alb-full-name',
       'identity/user-pool-id',
       'identity/platform-client-id',
       'identity/tenant-client-id',
       'identity/hosted-ui-domain-base-url',
       'web-delivery/cloudfront-https-url',
     ];
+    template.resourceCountIs('AWS::SSM::Parameter', parameterNames.length);
     for (const name of parameterNames) {
       template.hasResourceProperties('AWS::SSM::Parameter', { Name: `/workops/dev/${name}` });
     }

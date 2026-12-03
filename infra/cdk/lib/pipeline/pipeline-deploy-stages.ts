@@ -27,6 +27,5 @@ export class PlatformStage extends Stage {
       cloudFrontWebAclArn: this.webAclStack.webAclArn,
       crossRegionReferences: true,
     });
-    this.platformStack.addDependency(this.webAclStack);
   }
 }

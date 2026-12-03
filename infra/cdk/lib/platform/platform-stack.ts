@@ -1,4 +1,4 @@
-import { Aws, CfnOutput, Fn, RemovalPolicy, Stack, StackProps } from 'aws-cdk-lib';
+import { Aws, CfnOutput, RemovalPolicy, Stack, StackProps } from 'aws-cdk-lib';
 import {
   AllowedMethods,
   CachePolicy,
@@ -25,26 +25,19 @@ import {
   GatewayVpcEndpointAwsService,
   IpAddresses,
   ISubnet,
+  PrefixList,
   SecurityGroup,
   SubnetType,
   Vpc,
 } from 'aws-cdk-lib/aws-ec2';
-import { Cluster } from 'aws-cdk-lib/aws-ecs';
 import {
   ApplicationListener,
   ApplicationLoadBalancer,
   ApplicationProtocol,
   ListenerAction,
 } from 'aws-cdk-lib/aws-elasticloadbalancingv2';
-import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
-import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
-import {
-  AwsCustomResource,
-  AwsCustomResourcePolicy,
-  PhysicalResourceId,
-} from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
-import { readStage, stackName, stagePath } from '../shared/environment';
+import { readStage, stackName } from '../shared/environment';
 import { createParameter } from '../shared/ssm-parameters';
 
 const CLOUD_FRONT_ORIGIN_PREFIX_LIST_NAME = 'com.amazonaws.global.cloudfront.origin-facing';
@@ -103,7 +96,6 @@ function managedLoginSettings(
 export class PlatformStack extends Stack {
   public readonly vpc: Vpc;
   public readonly albSecurityGroup: SecurityGroup;
-  public readonly ecsCluster: Cluster;
   public readonly loadBalancer: ApplicationLoadBalancer;
   public readonly listener: ApplicationListener;
   public readonly distribution: Distribution;
@@ -141,7 +133,6 @@ export class PlatformStack extends Stack {
         },
       ],
     });
-    const publicSubnets = this.vpc.selectSubnets({ subnetGroupName: 'public' }).subnets;
     const appSubnets = this.vpc.selectSubnets({ subnetGroupName: 'app' }).subnets;
     const dbSubnets = this.vpc.selectSubnets({ subnetGroupName: 'db' }).subnets;
 
@@ -163,11 +154,6 @@ export class PlatformStack extends Stack {
       allowAllOutbound: true,
     });
 
-    this.ecsCluster = new Cluster(this, 'EcsCluster', {
-      vpc: this.vpc,
-      clusterName: `workops-${stage}-cluster`,
-    });
-
     this.loadBalancer = new ApplicationLoadBalancer(this, 'WebAlb', {
       vpc: this.vpc,
       internetFacing: false,
@@ -187,11 +173,15 @@ export class PlatformStack extends Stack {
       }),
     });
 
-    // CloudFront VPC Origin still needs ALB inbound permission; use the AWS managed list without static pl-* IDs.
+    // CloudFront VPC Origin still needs ALB inbound permission; the AWS managed prefix list ID is looked up at synth.
+    const cloudFrontOriginPrefixList = PrefixList.fromLookup(this, 'CloudFrontOriginFacing', {
+      prefixListName: CLOUD_FRONT_ORIGIN_PREFIX_LIST_NAME,
+      ownerId: 'AWS',
+    });
     new CfnSecurityGroupIngress(this, 'AlbHttpIngressFromCloudFront', {
       groupId: this.albSecurityGroup.securityGroupId,
       ipProtocol: 'tcp',
-      sourcePrefixListId: this.cloudFrontOriginPrefixListId(stage),
+      sourcePrefixListId: cloudFrontOriginPrefixList.prefixListId,
       fromPort: 80,
       toPort: 80,
       description: 'Allow CloudFront VPC origin to reach WorkOps ALB',
@@ -278,15 +268,14 @@ export class PlatformStack extends Stack {
       settings: managedLoginSettings('0972d3ff', '033160ff', 'f6f9fcff', '7ba7d9ff'),
       useCognitoProvidedValues: false,
     });
-    const hostedUiDomainBaseUrl = Fn.sub(
-      'https://${Domain}.auth.${AWS::Region}.amazoncognito.com',
-      {
-        Domain: userPoolDomain.domainName,
-      },
-    );
 
-    this.createNetworkContract(publicSubnets, appSubnets, dbSubnets);
-    this.createIngressContract();
+    this.createNetworkContract(appSubnets, dbSubnets);
+    createParameter(
+      this,
+      'WebIngressHttpListenerArnParameter',
+      'web-ingress/listener/http-listener-arn',
+      this.listener.listenerArn,
+    );
     createParameter(this, 'UserPoolIdParameter', 'identity/user-pool-id', this.userPool.userPoolId);
     createParameter(
       this,
@@ -304,7 +293,7 @@ export class PlatformStack extends Stack {
       this,
       'HostedUiDomainBaseUrlParameter',
       'identity/hosted-ui-domain-base-url',
-      hostedUiDomainBaseUrl,
+      userPoolDomain.baseUrl(),
     );
     createParameter(
       this,
@@ -339,99 +328,17 @@ export class PlatformStack extends Stack {
     });
   }
 
-  private createNetworkContract(
-    publicSubnets: ISubnet[],
-    appSubnets: ISubnet[],
-    dbSubnets: ISubnet[],
-  ): void {
-    const publicSubnetOne = this.requiredSubnet(publicSubnets, 0, 'public subnet 1');
-    const publicSubnetTwo = this.requiredSubnet(publicSubnets, 1, 'public subnet 2');
-
+  private createNetworkContract(appSubnets: ISubnet[], dbSubnets: ISubnet[]): void {
     createParameter(this, 'VpcIdParameter', 'foundation/vpc-id', this.vpc.vpcId);
-    createParameter(
-      this,
-      'VpcCidrBlockParameter',
-      'foundation/vpc-cidr-block',
-      this.vpc.vpcCidrBlock,
-    );
-    createParameter(
-      this,
-      'AvailabilityZoneOneParameter',
-      'foundation/availability-zones/az-1',
-      publicSubnetOne.availabilityZone,
-    );
-    createParameter(
-      this,
-      'AvailabilityZoneTwoParameter',
-      'foundation/availability-zones/az-2',
-      publicSubnetTwo.availabilityZone,
-    );
-
-    this.createSubnetContract('PublicSubnetOne', 'public-1', publicSubnetOne);
-    this.createSubnetContract('PublicSubnetTwo', 'public-2', publicSubnetTwo);
-    this.createSubnetContract(
-      'AppSubnetOne',
-      'app-1',
-      this.requiredSubnet(appSubnets, 0, 'app subnet 1'),
-    );
-    this.createSubnetContract(
-      'AppSubnetTwo',
-      'app-2',
-      this.requiredSubnet(appSubnets, 1, 'app subnet 2'),
-    );
+    this.createSubnetContract('AppSubnetOne', 'app-1', this.requiredSubnet(appSubnets, 0, 'app subnet 1'));
+    this.createSubnetContract('AppSubnetTwo', 'app-2', this.requiredSubnet(appSubnets, 1, 'app subnet 2'));
     this.createSubnetContract('DbSubnetOne', 'db-1', this.requiredSubnet(dbSubnets, 0, 'db subnet 1'));
     this.createSubnetContract('DbSubnetTwo', 'db-2', this.requiredSubnet(dbSubnets, 1, 'db subnet 2'));
-
     createParameter(
       this,
       'AlbSecurityGroupIdParameter',
       'foundation/security-groups/alb-sg-id',
       this.albSecurityGroup.securityGroupId,
-    );
-    createParameter(
-      this,
-      'EcsClusterNameParameter',
-      'foundation/ecs/cluster-name',
-      this.ecsCluster.clusterName,
-    );
-    createParameter(
-      this,
-      'EcsClusterArnParameter',
-      'foundation/ecs/cluster-arn',
-      this.ecsCluster.clusterArn,
-    );
-  }
-
-  private createIngressContract(): void {
-    createParameter(
-      this,
-      'WebIngressAlbArnParameter',
-      'web-ingress/origin/alb-arn',
-      this.loadBalancer.loadBalancerArn,
-    );
-    createParameter(
-      this,
-      'WebIngressAlbDnsNameParameter',
-      'web-ingress/origin/alb-dns-name',
-      this.loadBalancer.loadBalancerDnsName,
-    );
-    createParameter(
-      this,
-      'WebIngressAlbSecurityGroupIdParameter',
-      'web-ingress/origin/alb-security-group-id',
-      this.albSecurityGroup.securityGroupId,
-    );
-    createParameter(
-      this,
-      'WebIngressHttpListenerArnParameter',
-      'web-ingress/listener/http-listener-arn',
-      this.listener.listenerArn,
-    );
-    createParameter(
-      this,
-      'WebIngressAlbFullNameParameter',
-      'web-ingress/alb-full-name',
-      this.loadBalancer.loadBalancerFullName,
     );
   }
 
@@ -448,12 +355,6 @@ export class PlatformStack extends Stack {
       `foundation/subnets/${contractName}/availability-zone`,
       subnet.availabilityZone,
     );
-    createParameter(
-      this,
-      `${idPrefix}RouteTableIdParameter`,
-      `foundation/subnets/${contractName}/route-table-id`,
-      subnet.routeTable.routeTableId,
-    );
   }
 
   private requiredSubnet(subnets: ISubnet[], index: number, description: string): ISubnet {
@@ -461,45 +362,5 @@ export class PlatformStack extends Stack {
       throw new Error(`PlatformStack requires ${description}`);
     }
     return subnets[index];
-  }
-
-  private cloudFrontOriginPrefixListId(stage: string): string {
-    const logGroup = new LogGroup(this, 'CloudFrontOriginPrefixListLogGroup', {
-      logGroupName: stagePath(this, 'web-ingress/cloudfront-origin-prefix-list'),
-      retention: RetentionDays.ONE_WEEK,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-    const describeManagedPrefixListsCall = {
-      service: 'EC2',
-      action: 'describeManagedPrefixLists',
-      parameters: {
-        Filters: [
-          {
-            Name: 'owner-id',
-            Values: ['AWS'],
-          },
-          {
-            Name: 'prefix-list-name',
-            Values: [CLOUD_FRONT_ORIGIN_PREFIX_LIST_NAME],
-          },
-        ],
-      },
-      physicalResourceId: PhysicalResourceId.of(`workops-${stage}-cloudfront-origin-prefix-list`),
-      outputPaths: ['PrefixLists.0.PrefixListId'],
-    };
-
-    // EC2 DescribeManagedPrefixLists has no resource-level IAM scope, so the action is constrained instead.
-    return new AwsCustomResource(this, 'CloudFrontOriginPrefixListId', {
-      installLatestAwsSdk: false,
-      logGroup,
-      onCreate: describeManagedPrefixListsCall,
-      onUpdate: describeManagedPrefixListsCall,
-      policy: AwsCustomResourcePolicy.fromStatements([
-        new PolicyStatement({
-          actions: ['ec2:DescribeManagedPrefixLists'],
-          resources: ['*'],
-        }),
-      ]),
-    }).getResponseField('PrefixLists.0.PrefixListId');
   }
 }

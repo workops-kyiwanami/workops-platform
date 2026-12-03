@@ -1,37 +1,13 @@
-### Java / Maven ###
-target/
-*.class
-
-### Spring Boot ###
-*.log
-
-### Maven Wrapper ###
-!mvnw
-!mvnw.cmd
-!.mvn/wrapper/maven-wrapper.properties
-
 ### IDE ###
 .idea/
 .vscode/
 *.iml
-.classpath
-.project
-.settings/
 
 ### OS ###
 .DS_Store
 Thumbs.db
 
-### Python ###
-__pycache__/
-
 ### Local environment ###
 .env
 .env.*
 !.env.example
-
-### CodeArtifact temporary files ###
-.workops-codeartifact/
-
-### Codex handoff ###
-HANDOFF.md
